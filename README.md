@@ -193,6 +193,7 @@ unresolved.
 | `SIMDE_INC` | extra include dir probed for `simde/wasm/simd128.h` (before the built-in list) |
 | `XDG_CACHE_HOME` | cache root (default `~/.cache`) |
 | `KVMRUN_OPT` | optimization level for generated objects (default `-O2`) |
+| `KVMRUN_NATIVE_FLAGS` | replaces autodetected CPU codegen flags (empty disables them; used by the macOS CI A/B benchmark) |
 | `KVMRUN_SPLIT` | TU shard count for generated C (`--num-outputs`); default `min(8, ncpu)`, `1` disables |
 | `KVMRUN_NO_WASMOPT` | `1` skips the optional binaryen `wasm-opt -O3` pass |
 | `WASM_OPT` | path to a `wasm-opt` binary (else `PATH` lookup; requires version ≥ 133) |

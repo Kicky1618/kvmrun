@@ -7,6 +7,9 @@
   `UNSWBC_PKG`, `WABT_BIN`/`WABT`. `KVMRUN_OPT` changes generated-code opt
   level (default `-O2`; `-O3` measured ~5% faster on schooltime seed 11 —
   earlier data said slower, so keep it opt-in until A/B'd per workload).
+  `--build-only` compiles/links without requiring a usable hypervisor;
+  `KVMRUN_NATIVE_FLAGS` replaces autodetected CPU codegen flags (empty
+  disables them) for paired codegen experiments.
 - Tests:
   - `python3 tests/test_unatomic.py` — wat→lower→validate→wasm2c→run
     differential for every atomic op shape (needs wabt).

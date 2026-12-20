@@ -1,0 +1,129 @@
+name: macos-opt
+
+concurrency:
+  group: macos-opt-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - kvmrun.py
+      - bench.py
+      - host.c
+      - guest/**
+      - wasm-rt/**
+      - tests/macos_opt_matrix.py
+      - .github/workflows/macos-opt.yml
+  push:
+    branches: [main]
+    paths:
+      - kvmrun.py
+      - bench.py
+      - host.c
+      - guest/**
+      - wasm-rt/**
+      - tests/macos_opt_matrix.py
+      - .github/workflows/macos-opt.yml
+
+jobs:
+  apple-silicon-flags:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Hardware and toolchain
+        id: machine
+        run: |
+          uname -a
+          sysctl -n machdep.cpu.brand_string 2>/dev/null || true
+          clang --version | head -2
+          HV=$(sysctl -n kern.hv_support 2>/dev/null || echo 0)
+          echo "hv_support=$HV"
+          echo "hv_support=$HV" >> "$GITHUB_OUTPUT"
+
+      - name: Install native build tools
+        run: |
+          brew install wabt binaryen simde llvm
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
+          echo "WABT_BIN=$(brew --prefix wabt)/bin" >> "$GITHUB_ENV"
+          echo "SIMDE_INC=$(brew --prefix simde)/include" >> "$GITHUB_ENV"
+          "$LLVM_BIN/ld.lld" --version | head -1
+          wasm2c --version
+          wasm-opt --version || true
+
+      - name: Install unswbc
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "unswbc==1.2.3"
+          PKG=$(python3 -c "import unswbc, pathlib; print(pathlib.Path(unswbc.__file__).parent.parent)")
+          echo "UNSWBC_PKG=$PKG" >> "$GITHUB_ENV"
+
+      - name: Cache kvmrun artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kvmrun
+          key: kvmrun-macos-${{ runner.arch }}-${{ hashFiles('kvmrun.py', 'bench.py', 'host.c', 'guest/**', 'wasm-rt/**') }}
+          restore-keys: |
+            kvmrun-macos-${{ runner.arch }}-
+
+      - name: Prepare map and template bot
+        run: |
+          mkdir -p /tmp/bot
+          cp "$UNSWBC_PKG/unswbc/templates/cpp/"* /tmp/bot/
+          printf '[project]\nlanguage = "c++"\ninclude = ["*.cpp", "*.hpp", "*.cc", "*.hh", "*.c", "*.h"]\n' \
+            > /tmp/bot/bot.toml
+
+      - name: Unit and portability tests
+        run: |
+          python3 tests/test_portability.py
+          python3 tests/test_unatomic.py
+          python3 tests/test_icount.py
+
+      - name: Compile-check arm64 guest and Hypervisor.framework VMM
+        run: |
+          MAPS="$UNSWBC_PKG/unswbc/templates/maps"
+          python3 kvmrun.py "$MAPS/arena.map" /tmp/bot /tmp/bot \
+            --backend kvm --build-only
+
+      - name: Benchmark compiler flags on Apple Silicon
+        run: |
+          MAPS="$UNSWBC_PKG/unswbc/templates/maps"
+          python3 tests/macos_opt_matrix.py "$MAPS/schooltime.map" \
+            /tmp/bot /tmp/bot --seeds 11 --runs 3 --backends native \
+            --outdir /tmp/kvmrun-macos-opt
+
+      - name: Benchmark kvm backend when Hypervisor is available
+        if: steps.machine.outputs.hv_support == '1'
+        run: |
+          MAPS="$UNSWBC_PKG/unswbc/templates/maps"
+          python3 bench.py "$MAPS/schooltime.map" /tmp/bot /tmp/bot \
+            --seeds 11 --runs 3 --backends native,kvm --compare \
+            --json /tmp/kvmrun-macos-hv.json
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f /tmp/kvmrun-macos-opt/summary.md ]; then
+            cat /tmp/kvmrun-macos-opt/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f /tmp/kvmrun-macos-hv.json ]; then
+            printf '\nHypervisor.framework benchmark: see `kvmrun-macos-hv.json` artifact.\n' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-opt-results
+          path: |
+            /tmp/kvmrun-macos-opt/*.json
+            /tmp/kvmrun-macos-opt/summary.md
+            /tmp/kvmrun-macos-hv.json
+          if-no-files-found: ignore

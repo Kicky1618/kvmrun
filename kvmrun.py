@@ -7,6 +7,7 @@ links with host.c into one native binary that plays a whole match.
 
 usage: kvmrun.py MAP BOT_A BOT_B [--debug N] [--no-replay] [--replay FILE]
                                  [--seed SEED] [--backend native|kvm]
+                                 [--build-only]
        kvmrun.py --batch JOBSFILE [--jobs N] [--backend native|kvm]
                  [--debug N] [--seed SEED] [-v]
 BOT_x is a .wasm file or a source directory (built via unswbc's judge clang).
@@ -376,13 +377,68 @@ GUEST_ENTRY = "entry_arm64.S" if GUEST_ARM64 else "entry.S"
 GUEST_LD = "guest_arm64.ld" if GUEST_ARM64 else "guest.ld"
 
 
+_FLAG_PROBE: dict[tuple[str, ...], bool] = {}
+
+
+def clang_supports(flags: list[str]) -> bool:
+    """Whether this clang accepts a compile flag set. Apple clang rejects
+    some upstream -mcpu/-march values, so probe instead of hard-failing the
+    whole build on a new Xcode or runner image."""
+    key = tuple(flags)
+    if key not in _FLAG_PROBE:
+        try:
+            cp = subprocess.run(
+                [CLANG, *flags, "-x", "c", "-c", "-o", os.devnull, "-"],
+                input="int kvmrun_flag_probe;\n", text=True,
+                capture_output=True, timeout=10)
+            _FLAG_PROBE[key] = cp.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _FLAG_PROBE[key] = False
+    return _FLAG_PROBE[key]
+
+
+_APPLE_CPU: str | None | bool = False
+
+
+def apple_silicon_cpu() -> str | None:
+    """`m4`/`m3`/… from machdep.cpu.brand_string when running on macOS."""
+    global _APPLE_CPU
+    if _APPLE_CPU is False:
+        _APPLE_CPU = None
+        if IS_MACOS:
+            try:
+                out = subprocess.run(
+                    ["sysctl", "-n", "machdep.cpu.brand_string"],
+                    capture_output=True, text=True, timeout=5).stdout
+                m = re.search(r"Apple\s+M(\d+)", out, re.IGNORECASE)
+                if m:
+                    _APPLE_CPU = "m" + m.group(1)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return _APPLE_CPU or None
+
+
 def native_march() -> list[str]:
-    """-march=native where supported; Apple Silicon clang wants -mcpu."""
+    """CPU-specific codegen flags, probed because Apple clang support varies.
+    KVMRUN_NATIVE_FLAGS replaces the autodetected set (empty disables it),
+    which the macOS CI benchmark uses for paired codegen comparisons."""
+    if "KVMRUN_NATIVE_FLAGS" in os.environ:
+        return os.environ["KVMRUN_NATIVE_FLAGS"].split()
     m = platform.machine().lower()
+    candidates: list[list[str]] = []
     if m in ("x86_64", "amd64"):
-        return ["-march=native"]
-    if m in ("arm64", "aarch64"):
-        return ["-mcpu=native"]
+        candidates = [["-march=native"]]
+    elif m in ("arm64", "aarch64"):
+        candidates = [["-mcpu=native"]]
+        cpu = apple_silicon_cpu()
+        if cpu:
+            # Some Apple clang builds reject `native` while still knowing the
+            # concrete CPU. Prefer that over silently losing armv8 feature
+            # codegen on GitHub's Apple Silicon runners.
+            candidates.append([f"-mcpu=apple-{cpu}"])
+    for flags in candidates:
+        if clang_supports(flags):
+            return flags
     return []
 
 
@@ -523,8 +579,9 @@ def runner_key(backend: str, link_objs: list[pathlib.Path],
                 h.update(str(f.relative_to(HERE)).encode() + b"\0" +
                          f.read_bytes())
     h.update(" ".join(native_flags()).encode())
+    h.update(" ".join(native_march()).encode())
     for k in ("KVMRUN_CFLAGS", "KVMRUN_OBJCFLAGS", "KVMRUN_OPT",
-              "KVMRUN_DEPTHCOUNT", "KVMRUN_PROF"):
+              "KVMRUN_NATIVE_FLAGS", "KVMRUN_DEPTHCOUNT", "KVMRUN_PROF"):
         h.update(k.encode() + b"=" + os.environ.get(k, "").encode() + b"\0")
     return h.hexdigest()[:24]
 
@@ -818,6 +875,7 @@ def main() -> int:
     passthrough: list[str] = []
     backend = "native"
     batch_file: str | None = None
+    build_only = False
     njobs = min(8, os.cpu_count() or 1)
     argv = sys.argv[1:]
     i = 0
@@ -833,6 +891,8 @@ def main() -> int:
             passthrough.append("-v"); i += 1
         elif a == "--batch":
             batch_file = argv[i + 1]; i += 2
+        elif a == "--build-only":
+            build_only = True; i += 1
         elif a == "--jobs":
             njobs = int(argv[i + 1]); i += 2
         elif a.startswith("--"):
@@ -843,9 +903,11 @@ def main() -> int:
     if backend not in ("native", "kvm"):
         print(f"unknown backend {backend!r}", file=sys.stderr)
         return 2
-    if backend == "kvm":
+    if backend == "kvm" and not build_only:
         # sandboxed VM: /dev/kvm on Linux, WHPX on Windows,
-        # Hypervisor.framework on macOS arm64.
+        # Hypervisor.framework on macOS arm64. --build-only deliberately
+        # skips this runtime probe so CI can compile-check the guest on
+        # runners without nested hypervisor access.
         ok = (IS_WINDOWS or
               (IS_LINUX and os.access("/dev/kvm", os.R_OK | os.W_OK)) or
               GUEST_ARM64)
@@ -874,6 +936,9 @@ def main() -> int:
         return 2
     map_path, arg_a, arg_b = args[0], args[1], args[2]
     binary, vmm = build(backend, arg_a, arg_b)
+    if build_only:
+        print(f"build-only ok: {binary}" + (f" {vmm}" if vmm else ""))
+        return 0
     return subprocess.run(
         match_argv(backend, binary, vmm, map_path, arg_a, arg_b,
                    passthrough)).returncode

@@ -274,7 +274,9 @@ def main() -> int:
         if r["rc"] != 0 or r["result"] is None:
             fails.append(f"sandbox rc={r['rc']} result={r['result']}")
     for seed, c in out.get("replay_compare", {}).items():
-        if c["identical"] is not True:
+        # None means fewer than two replays were configured (for example a
+        # native-only compiler-flags run); there is nothing to compare.
+        if c["identical"] is False:
             fails.append(f"replay_compare seed={seed} identical={c['identical']}")
     for f in fails:
         print(f"FAIL: {f}", file=sys.stderr)

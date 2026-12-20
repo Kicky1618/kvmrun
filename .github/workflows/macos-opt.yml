@@ -49,12 +49,12 @@ jobs:
 
       - name: Install native build tools
         run: |
-          brew install wabt binaryen simde llvm
-          LLVM_BIN="$(brew --prefix llvm)/bin"
-          echo "$LLVM_BIN" >> "$GITHUB_PATH"
+          brew install wabt binaryen simde lld
+          LLD_BIN="$(brew --prefix lld)/bin"
+          echo "$LLD_BIN" >> "$GITHUB_PATH"
           echo "WABT_BIN=$(brew --prefix wabt)/bin" >> "$GITHUB_ENV"
           echo "SIMDE_INC=$(brew --prefix simde)/include" >> "$GITHUB_ENV"
-          "$LLVM_BIN/ld.lld" --version | head -1
+          "$LLD_BIN/ld.lld" --version | head -1
           wasm2c --version
           wasm-opt --version || true
 

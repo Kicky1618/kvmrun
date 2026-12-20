@@ -163,7 +163,7 @@ unresolved.
   with `-target x86_64-unknown-linux-gnu` and linked via `clang -fuse-ld=lld`
   (llvm-mingw ships `ld.lld`); on macOS arm64 the guest is
   `-target aarch64-unknown-linux-gnu` and also needs `ld.lld`
-  (`brew install llvm` — Xcode's `ld` can't emit ELF)
+  (`brew install lld` — Xcode's `ld` can't emit ELF)
 - [wabt](https://github.com/WebAssembly/wabt) `wasm2c`; exception support
   is required — kvmrun passes `--enable-exceptions` only when the binary
   advertises it (removed in newer wabt, where exceptions are always on)
